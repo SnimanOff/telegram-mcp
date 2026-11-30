@@ -32,11 +32,15 @@ class TelegramOps:
     def __init__(self, session: BrowserSession):
         self.session = session
         self._current_chat: str | None = None
+        self._chat_page = None
 
-    async def _ready(self):
+    async def _ready(self, *, restore_chat: bool = True):
         await self.session.ensure_started()
         await self.session.ensure_logged_in()
-        return self.session.page
+        page = self.session.page
+        if restore_chat and self._current_chat and self._chat_page is not page:
+            await self.open_chat(self._current_chat)
+        return page
 
     async def _type_into_search(self, page, text: str) -> bool:
         search = page.locator(sel.SEARCH_INPUT).first
@@ -54,7 +58,7 @@ class TelegramOps:
         # go the way a human does: left-column search, click the exact @username.
         # Queries with spaces are treated as exact chat titles (service chats
         # like "Telegram Notifications" have no username).
-        page = await self._ready()
+        page = await self._ready(restore_chat=False)
         by_title = " " in query.strip()
         username = query.strip() if by_title else _to_username(query)
         loop = asyncio.get_event_loop()
@@ -93,6 +97,7 @@ class TelegramOps:
             raise SelectorBroken("message composer after opening the chat")
         await asyncio.sleep(tm.HISTORY_RENDER_S)
         self._current_chat = query
+        self._chat_page = page
         msgs = await extract.read_messages(page, limit=5)
         return {"chat": username, "messages": [m.to_dict() for m in msgs]}
 
@@ -330,8 +335,13 @@ class TelegramOps:
         if self.session.voice_capture_file != path:
             if not self._current_chat:
                 raise AdapterError("Open a chat before sending a voice message.")
+            previous_capture = self.session.voice_capture_file
             self.session.voice_capture_file = path
-            await self.session.start()  # relaunch with the fake-mic flags
+            try:
+                await self.session.start()  # relaunch with the fake-mic flags
+            except (Exception, asyncio.CancelledError):
+                self.session.voice_capture_file = previous_capture
+                raise
             await self.open_chat(self._current_chat)
             page = self.session.page
         before_max = max((m.sort_id for m in await extract.read_messages(page, limit=10)),

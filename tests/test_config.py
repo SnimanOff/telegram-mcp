@@ -32,3 +32,17 @@ def test_overrides():
 def test_invalid_mode_rejected():
     with pytest.raises(ValueError):
         Config.from_env({"TG_MCP_MODE": "staging"})
+
+
+def test_recording_and_idle_settings(tmp_path):
+    profile = tmp_path / "profile-qa"
+    cfg = Config.from_env({"TG_MCP_PROFILE_DIR": str(profile), "TG_MCP_IDLE_SECONDS": "0"})
+    assert cfg.idle_seconds == 0
+    assert cfg.recordings_dir == tmp_path / "profile-qa-recordings"
+    assert Config.from_env({"TG_MCP_ARTIFACT_DIR": str(tmp_path)}).recordings_dir == tmp_path
+
+
+@pytest.mark.parametrize("invalid", ["-1", "nan", "inf"])
+def test_invalid_idle_time_rejected(invalid):
+    with pytest.raises(ValueError, match="TG_MCP_IDLE_SECONDS"):
+        Config.from_env({"TG_MCP_IDLE_SECONDS": invalid})

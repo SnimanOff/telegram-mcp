@@ -5,13 +5,20 @@ description = "Let AI agents test Telegram bots and Mini Apps as a real user: MC
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["mcp>=1.2", "playwright>=1.49"]
+dependencies = [
+    "anyio>=4.5,<5",
+    "mcp>=1.26,<2",
+    "playwright>=1.49,<2",
+    "starlette>=0.27",
+    "uvicorn>=0.31.1",
+]
 
 [project.scripts]
 telegram-bot-testing-mcp = "telegram_user_mcp.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+recording = ["imageio-ffmpeg>=0.6,<1"]
 
 [build-system]
 requires = ["hatchling"]

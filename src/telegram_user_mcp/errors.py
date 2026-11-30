@@ -58,6 +58,10 @@ class MiniAppNotOpen(AdapterError):
                          hint="Call tg_miniapp_open first (a message must offer a web-app button).")
 
 
+class RecordingError(AdapterError):
+    code = "recording_error"
+
+
 class SelectorBroken(AdapterError):
     code = "selector_broken"
 

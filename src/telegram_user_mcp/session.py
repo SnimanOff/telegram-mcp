@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import re
+from pathlib import Path
 
 from playwright.async_api import BrowserContext, Page, async_playwright
 
 from . import selectors as sel
 from . import timings as tm
 from .config import Config
-from .errors import AdapterError, NotLoggedIn, WaitTimeout
+from .errors import AdapterError, NotLoggedIn, RecordingError, WaitTimeout
 
 
 class BrowserSession:
@@ -29,11 +30,19 @@ class BrowserSession:
             raise RuntimeError("session not started")
         return self._page
 
+    @property
+    def is_open(self) -> bool:
+        return self._page is not None and not self._page.is_closed()
+
     async def ensure_started(self) -> None:
-        if self._page is None:
+        if not self.is_open:
             await self.start()
 
-    async def start(self, headed: bool | None = None) -> None:
+    async def start(self, headed: bool | None = None, *,
+                    record_video_dir: Path | None = None) -> None:
+        if self._page is not None and self._page.video is not None:
+            raise RecordingError("This operation would restart the recording browser.",
+                                 hint="Finish the recording before restarting the browser.")
         await self.stop()
         headed = self.config.headed if headed is None else headed
         self.config.profile_dir.mkdir(parents=True, exist_ok=True)
@@ -49,30 +58,37 @@ class BrowserSession:
                 "--use-fake-ui-for-media-stream",
                 f"--use-file-for-fake-audio-capture={self.voice_capture_file}%noloop",
             ]
-        self._ctx = await self._pw.chromium.launch_persistent_context(
-            str(self.config.profile_dir),
-            headless=not headed,
-            viewport={"width": 1280, "height": 900},
-            args=args,
-            permissions=["microphone"] if self.voice_capture_file else [],
-        )
-        self._page = self._ctx.pages[0] if self._ctx.pages else await self._ctx.new_page()
-        await self._page.goto(self.config.base_url, wait_until="domcontentloaded")
-        # Both #page-chats and #auth-pages are always in the DOM (page-chats can
-        # even appear twice); visibility tells which state we're in. `:visible`
-        # makes the comma-list match whichever becomes visible first.
-        await self._page.wait_for_selector(
-            f"{sel.LOGGED_IN_MARKER}:visible, {sel.AUTH_PAGES}:visible",
-            state="attached", timeout=tm.BOOT_TIMEOUT_MS,
-        )
+        try:
+            self._ctx = await self._pw.chromium.launch_persistent_context(
+                str(self.config.profile_dir),
+                headless=not headed,
+                viewport={"width": 1280, "height": 900},
+                args=args,
+                permissions=["microphone"] if self.voice_capture_file else [],
+                record_video_dir=record_video_dir,
+            )
+            self._page = self._ctx.pages[0] if self._ctx.pages else await self._ctx.new_page()
+            await self._page.goto(self.config.base_url, wait_until="domcontentloaded")
+            # Both markers may exist in the DOM. Visibility identifies the current state.
+            await self._page.wait_for_selector(
+                f"{sel.LOGGED_IN_MARKER}:visible, {sel.AUTH_PAGES}:visible",
+                state="attached", timeout=tm.BOOT_TIMEOUT_MS,
+            )
+        except (Exception, asyncio.CancelledError):
+            await self.stop()
+            raise
 
     async def stop(self) -> None:
-        if self._ctx is not None:
-            await self._ctx.close()
-            self._ctx = self._page = None
-        if self._pw is not None:
-            await self._pw.stop()
-            self._pw = None
+        context, driver = self._ctx, self._pw
+        self._ctx = None
+        self._page = None
+        self._pw = None
+        try:
+            if context is not None:
+                await context.close()
+        finally:
+            if driver is not None:
+                await driver.stop()
 
     async def is_logged_in(self) -> bool:
         await self.ensure_started()

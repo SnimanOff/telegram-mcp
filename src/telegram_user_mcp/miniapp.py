@@ -8,15 +8,19 @@ from . import selectors as sel
 from . import timings as tm
 from .errors import MiniAppNotOpen, SelectorBroken
 from .session import BrowserSession
+from .telegram import TelegramOps
 
 
 class MiniAppOps:
     """Generic interaction with a Telegram Mini App (web-app iframe)."""
 
-    def __init__(self, session: BrowserSession):
+    def __init__(self, session: BrowserSession, telegram: TelegramOps | None = None):
         self.session = session
+        self.telegram = telegram or TelegramOps(session)
 
     async def _iframe_element(self):
+        if not self.session.is_open:
+            raise MiniAppNotOpen()
         page = self.session.page
         loc = page.locator(sel.WEBAPP_IFRAME)
         if not await loc.count():
@@ -32,18 +36,17 @@ class MiniAppOps:
         return frame
 
     async def open(self, button_text: str | None = None) -> dict:
-        from .telegram import TelegramOps  # local import to avoid cycle
-
         await self.session.ensure_started()
         await self.session.ensure_logged_in()
         page = self.session.page
         if await page.locator(sel.WEBAPP_IFRAME).count():
             frame = await self._frame()
             return {"status": "already_open", "url": frame.url}
-        ops = TelegramOps(self.session)
         try:
-            await ops.click_button(text=button_text) if button_text else \
-                await ops.click_button(row=0, col=0)
+            if button_text:
+                await self.telegram.click_button(text=button_text)
+            else:
+                await self.telegram.click_button(row=0, col=0)
         except Exception:
             pass  # the button may open the app anyway; verify by iframe below
         # first open of a bot's web app may ask for confirmation
@@ -89,6 +92,8 @@ class MiniAppOps:
         return await el.screenshot()
 
     async def close(self) -> dict:
+        if not self.session.is_open:
+            return {"status": "closed"}
         page = self.session.page
 
         async def gone() -> bool:

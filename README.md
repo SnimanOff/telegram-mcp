@@ -31,9 +31,9 @@ Telegram sees a normal, official web client.
 
 ```bash
 # 1. Install (Python 3.11+; from GitHub until the PyPI release)
-uv tool install git+https://github.com/0x216/telegram-bot-testing-mcp
+uv tool install git+https://github.com/SnimanOff/telegram-mcp
 # download the browser (playwright lives inside the tool's env, so go through uvx):
-uvx --from git+https://github.com/0x216/telegram-bot-testing-mcp playwright install chromium
+uvx --from git+https://github.com/SnimanOff/telegram-mcp playwright install chromium
 
 # 2. Log in once (opens a browser window — scan the QR with a dedicated account)
 telegram-bot-testing-mcp login
@@ -71,6 +71,9 @@ and reports what passed, what failed, and how it looked.
 | `tg_click_button` | Press an inline button by text or row/col |
 | `tg_click_reply_button` | Press a reply-keyboard button |
 | `tg_clear_chat` | Wipe history (test isolation) |
+| `tg_close_browser` | Release Chromium and keep the signed-in profile |
+| `tg_record_start` | Begin recording the Telegram Web UI, optionally as WebM only |
+| `tg_record_stop` | Save the WebM and GIF and close the recording browser |
 | `tg_screenshot` | Screenshot chat / single message / window |
 | `tg_miniapp_open` | Open a Mini App from a web-app button |
 | `tg_miniapp_snapshot` | List interactive elements inside the Mini App (`[ref] role "text"`) |
@@ -89,14 +92,84 @@ state, `selector_broken` when Telegram changes markup).
 | `TG_MCP_HEADED` | off | `1` = show the browser window during operations |
 | `TG_MCP_PROFILE_DIR` | `~/.telegram-user-mcp/profile-<mode>` | Browser profile location |
 | `TG_MCP_TIMEOUT_SCALE` | `1` | Multiply all network-bound timeouts (e.g. `2` on slow networks / the congested test DC) |
+| `TG_MCP_IDLE_SECONDS` | `90` | Close the browser after this many idle seconds. Set `0` to disable |
+| `TG_MCP_ARTIFACT_DIR` | `<profile-dir>-recordings` | Directory for recorded demos |
+| `TG_MCP_API_KEY` | required for HTTP | Bearer key for this server instance |
+| `TG_MCP_HTTP_ALLOWED_HOSTS` | localhost addresses | Additional comma-separated HTTP Host values |
+| `TG_MCP_HTTP_ALLOWED_ORIGINS` | none | Comma-separated browser origins to allow |
+| `TG_MCP_UPLOAD_DIR` | `<profile-dir>-uploads` | Server-side file directory for upload tools over HTTP |
+
+## Run two agents with separate accounts
+
+Sign in once per profile. For example, in PowerShell:
+
+```powershell
+$env:TG_MCP_PROFILE_DIR = "$PWD\profile-qa-1"
+telegram-bot-testing-mcp login
+$env:TG_MCP_PROFILE_DIR = "$PWD\profile-qa-2"
+telegram-bot-testing-mcp login
+```
+
+Assign one distinct MCP server to each agent. For local stdio clients, run
+`telegram-bot-testing-mcp` twice and set `TG_MCP_PROFILE_DIR` in each server's
+environment to the corresponding absolute profile path. For HTTP, use a
+different port and bearer key for each profile. Each instance serializes
+its own tool calls, and the two instances run independently.
+
+The first tool that needs Telegram starts Chromium. In the default headless
+mode, the page renders while the browser is active. Ordinary tools run without
+recording. The idle timeout releases Chromium, and `tg_close_browser` releases
+it immediately. Chat tools reopen the last selected chat after the browser
+restarts. Open a Mini App again if its browser was closed during idle.
+
+## Record a bot demo for a README
+
+Install FFmpeg on PATH or install the optional `recording` extra, for example
+`pip install ".[recording]"` from the repository. WebM-only recording uses
+Playwright's video support.
+
+1. Call `tg_record_start` with `{"name": "start-flow"}` before the first demo action.
+2. Open the bot, send `/start`, wait for the reply and click the relevant buttons.
+3. Call `tg_record_stop`. Copy the `gif_path` result into the bot repository and reference it in the README.
+
+Each run writes `demo.webm` and `demo.gif` to a new directory. Pass
+`export_gif: false` to the start tool to save only WebM. Recording starts a
+fresh browser using the same signed-in profile and keeps it open until you
+stop. Sign in before starting a recording. Operations that need to restart
+Chromium, such as switching the fake microphone to another audio file, require
+ending the recording first.
+
+## Connect over HTTP
+
+Start one Streamable HTTP endpoint per account. For example:
+
+```powershell
+$env:TG_MCP_PROFILE_DIR = "$PWD\profile-qa-1"
+$env:TG_MCP_API_KEY = '<unique-random-key-for-qa-1>'
+telegram-bot-testing-mcp serve-http --port 8765
+```
+
+Configure the MCP client with `http://127.0.0.1:8765/mcp` and an
+`Authorization: Bearer <key>` header. For a second agent, use its own
+profile, port and key. HTTP listens on loopback by default. For a remote
+deployment, use an HTTPS reverse proxy and add its hostname to
+`TG_MCP_HTTP_ALLOWED_HOSTS` if the proxy preserves the public Host header.
+If your client sends an Origin header, add its exact value to
+`TG_MCP_HTTP_ALLOWED_ORIGINS`.
+
+`tg_record_stop` includes relative `video_url` and `gif_url` fields for
+HTTP clients. Download them from the same server with the same bearer key.
+Use separate artifact and upload directories when overriding their defaults
+for multiple accounts.
 
 ## Security
 
 The browser profile directory **is your Telegram session** — treat it like a
 password. Use a **dedicated test account**, not your personal one: any
 automation that can send messages from your account is worth isolating.
-The profile stays on your machine; nothing is sent anywhere except to
-Telegram itself.
+The profile stays on the server. A remote MCP client receives tool results
+and can retrieve demo recordings with its bearer key. Keep the key and
+browser profile private.
 
 ## Headless servers (CI boxes, VPS)
 
@@ -252,7 +325,7 @@ speak them consistently, but they can diverge from Bot API `message_id`s
 ## Development
 
 ```bash
-uv venv && uv pip install -e ".[dev]" && playwright install chromium
+uv venv && uv pip install -e ".[dev,recording]" && playwright install chromium
 python -m pytest             # unit tests (offline, fixture DOM)
 python e2e/fixture_bot.py    # BOT_TOKEN=... — the e2e fixture bot
 python e2e/run_scenarios.py  # BOT=@your_fixture_bot — full scenario run
